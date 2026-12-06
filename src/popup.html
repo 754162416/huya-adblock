@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #17181a;
+    --sub: #8a8f99;
+    --line: #edeff2;
+    --brand: #ff9d00;
+    --brand-soft: #fff4e0;
+    --hover: #f7f8fa;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c1d20;
+      --fg: #f2f3f5;
+      --sub: #8b909a;
+      --line: #2c2e33;
+      --brand: #ffab2e;
+      --brand-soft: #33260f;
+      --hover: #24262b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    width: 288px;
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 16px 12px;
+  }
+  header img { width: 30px; height: 30px; border-radius: 8px; }
+  .title { font-size: 14px; font-weight: 500; letter-spacing: .2px; }
+  .ver { font-size: 11px; color: var(--sub); }
+
+  .stats {
+    display: flex;
+    gap: 8px;
+    padding: 0 16px 14px;
+  }
+  .stat {
+    flex: 1;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--brand-soft);
+  }
+  .stat b {
+    display: block;
+    font-size: 19px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--brand);
+    font-variant-numeric: tabular-nums;
+  }
+  .stat span { font-size: 11px; color: var(--sub); white-space: nowrap; }
+
+  .opts { margin: 0; padding: 0 8px; list-style: none; }
+  .opt {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 8px;
+    border-radius: 8px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .opt:hover { background: var(--hover); }
+  .opt input {
+    appearance: none;
+    width: 34px;
+    height: 20px;
+    margin: 0;
+    border-radius: 10px;
+    background: var(--line);
+    position: relative;
+    flex: none;
+    cursor: pointer;
+    transition: background .18s;
+  }
+  .opt input::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform .18s;
+  }
+  .opt input:checked { background: var(--brand); }
+  .opt input:checked::after { transform: translateX(14px); }
+  .opt .label { flex: 1; }
+  .opt .label em {
+    display: block;
+    font-style: normal;
+    font-size: 11px;
+    color: var(--sub);
+  }
+
+  footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    padding: 10px 16px 12px;
+    border-top: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--sub);
+  }
+  footer button {
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: var(--sub);
+    cursor: pointer;
+  }
+  footer button:hover { color: var(--brand); }
+</style>
+</head>
+<body>
+  <header>
+    <img src="../icons/icon48.png" alt="">
+    <div>
+      <div class="title">虎牙直播净化</div>
+      <div class="ver">v1.1.0</div>
+    </div>
+  </header>
+
+  <div class="stats">
+    <div class="stat"><b id="skipped">0</b><span>进房广告</span></div>
+    <div class="stat"><b id="goods">0</b><span>带货浮层</span></div>
+    <div class="stat"><b id="rescued">0</b><span>强制救援</span></div>
+  </div>
+
+  <ul class="opts">
+    <li class="opt">
+      <input type="checkbox" data-key="skipPreAd" id="o1">
+      <label class="label" for="o1">进房广告<em>点原生跳过按钮，正片立即回全屏</em></label>
+    </li>
+    <li class="opt">
+      <input type="checkbox" data-key="hideGoods" id="o5">
+      <label class="label" for="o5">带货与推广浮层<em>主播优选、立即体验卡片、游戏推广</em></label>
+    </li>
+    <li class="opt">
+      <input type="checkbox" data-key="hideSidebar" id="o2">
+      <label class="label" for="o2">侧栏与浮层广告<em>公屏广告位、扫码下载、播放器角标</em></label>
+    </li>
+    <li class="opt">
+      <input type="checkbox" data-key="hideGiftIcons" id="o3">
+      <label class="label" for="o3">底栏推广图标<em>百宝箱、小黄车、上热门、页游活动</em></label>
+    </li>
+    <li class="opt">
+      <input type="checkbox" data-key="hideGuides" id="o4">
+      <label class="label" for="o4">登录与开会员引导<em>蓝光引导条、VIP 弹幕横幅、活动弹窗</em></label>
+    </li>
+  </ul>
+
+  <footer>
+    <span>改动即时生效，无需刷新</span>
+    <button id="reset">重置统计</button>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
