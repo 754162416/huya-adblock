@@ -23,7 +23,7 @@
   let opts = { ...DEFAULTS };
   const stats = { skipped: 0, rescued: 0, goods: 0, rooms: 0 };
   const killed = [];
-  window.__HY_CLEAN__ = { version: '1.2.0', stats, opts, killed };
+  window.__HY_CLEAN__ = { version: '1.3.0', stats, opts, killed };
 
   const log = (...a) => console.log('%c[虎牙净化]', 'color:#FF9D00;font-weight:600', ...a);
 
@@ -35,8 +35,10 @@
       r.push('#J_roomSideTop{height:auto!important;min-height:0!important;margin-bottom:0!important}');
     }
     if (opts.hideGoods) {
-      // 「主播优选」等带货浮层、游戏推广卡片全部走这个容器，整块干掉最彻底
-      r.push('#player-ext-wrap{display:none!important}');
+      // 「主播优选」等带货浮层、游戏推广卡片全部走这个容器，整块干掉最彻底。
+      // 用前缀而不是精确 id：虎牙还有 #player-ext-wrap-under-barrage 这类兄弟容器，
+      // 弹幕上方/下方各挂一套，精确匹配会漏掉。
+      r.push('[id^="player-ext-wrap"]{display:none!important}');
       r.push('[data-ext-uuid]{display:none!important}');
       // 但虎牙会把它改挂到别处（body 下、播放器兄弟节点），此时上面的容器选择器全部失效。
       // 唯一的稳定特征是这个 iframe 自己的来源域名，用属性选择器兜住。
@@ -279,14 +281,27 @@
   }
 
   // 万一浮层是普通 DOM 而不是 iframe，就找它自己的关闭按钮点掉
-  const GOODS_WORDS = ['主播优选', '立即体验', '限时秒杀'];
+  const GOODS_WORDS = [
+    '主播优选',
+    '立即体验',
+    '限时秒杀',
+    '微粒贷',
+    '进入小程序',
+    '立即下载',
+    '立即领取',
+  ];
 
   function closeGoodsPopup() {
     if (!opts.hideGoods) return;
     const now = Date.now();
     if (now - goodsCheckAt < 1000) return;
 
-    const wrap = document.querySelector('#player-wrap');
+    // 从 #player-wrap 往上放宽到 #J_playerMain：
+    // 带货浮层不一定挂在 #player-wrap 里，也可能挂在 #videoContainer 或播放器层上。
+    const wrap =
+      document.querySelector('#J_playerMain') ||
+      document.querySelector('#videoContainer') ||
+      document.querySelector('#player-wrap');
     if (!wrap) return;
 
     const walker = document.createTreeWalker(wrap, NodeFilter.SHOW_TEXT);
@@ -331,53 +346,107 @@
   // ---------- 兜底：不管广告 iframe 挂在哪，按来源域名全局清掉 ----------
   // 实测虎牙会把 ext.huya.com 的带货 iframe 从 #player-ext-wrap 挪到别处，
   // 此时所有容器选择器都失效，唯一稳定的特征只剩 iframe 自己的 src。
-  const EXT_SRC = /ext\.huya\.com|ext-web-sub-frame/i;
+  const EXT_SRC = /ext\.huya\.com|ext-web-sub-frame|hyext\.com|huyaext\.com/i;
+  // 登录 / 小程序 / 支付 SDK，不是广告。误删会影响扫码登录和微信支付。
+  const ALLOW_SRC = /open\.weixin\.qq\.com|game\.weixin\.qq\.com|res\.wx\.qq\.com|servicewechat\.com|tenpay/i;
   const WRAP_RE = /popup|ext-|ext_|advert|adslot|banner|float|goods|accshop|recommend/i;
   const PLAYER_IDS = ['player-wrap', 'videoContainer', 'liveRoomObj', 'J_playerMain', 'player-video'];
 
   let shadowScanAt = 0;
   let restored = false;
 
+  // 每个 iframe 被虎牙抢回显示的次数 + 已经点掉的 src 名单。
+  // 虎牙打开广告位时用的是内联 !important，优先级高于样式表里的 !important，
+  // 所以「设一次 display:none」会被它翻回来。只能每轮重设，翻得太狠的直接摘节点。
+  const frameState = new WeakMap();
+  const hardBan = new Set();
+
   function collectIframes(withShadow) {
-    const out = [...document.querySelectorAll('iframe')];
-    if (!withShadow || !document.body) return out;
-    for (const el of document.body.querySelectorAll('*')) {
-      if (el.shadowRoot) out.push(...el.shadowRoot.querySelectorAll('iframe'));
+    const set = new Set(document.querySelectorAll('iframe'));
+    if (withShadow && document.body) {
+      for (const el of document.body.querySelectorAll('*')) {
+        if (el.shadowRoot) for (const f of el.shadowRoot.querySelectorAll('iframe')) set.add(f);
+      }
     }
-    return out;
+    return [...set];
   }
 
   function isPlayerNode(n) {
     return !n || n === document.body || n === document.documentElement || PLAYER_IDS.includes(n.id);
   }
 
-  function hideExtFrame(frame) {
-    if (frame.dataset.hyHidden === '1') return false;
+  function inPlayer(el) {
+    return !!(el.closest && el.closest('#videoContainer, #J_playerMain, #player-wrap'));
+  }
 
-    // 一起收掉广告外壳，避免留下空白底板；只往上收到播放器容器为止
+  function suppressFrame(frame, src) {
+    // 已经被反复抢回过：这个 src 的广告位不再尝试隐藏，直接摘节点
+    if (hardBan.has(src)) {
+      try {
+        frame.remove();
+        stats.goods += 1;
+      } catch (e) {
+        /* 节点已不在 */
+      }
+      return;
+    }
+
+    let st = frameState.get(frame);
+    if (!st) {
+      st = { tries: 0, since: 0, counted: false };
+      frameState.set(frame, st);
+    }
+
+    // 上一轮设成 none 之后又变回可见，说明虎牙用内联 !important 抢回了
+    if (getComputedStyle(frame).display !== 'none') {
+      st.tries += 1;
+      if (!st.since) st.since = Date.now();
+    }
+
+    // 一起收掉广告外壳，避免留下空白底板；只往上收到播放器容器为止。
+    // 中间可能夹着没有类名的 section 之类，不能一遇到就 break，
+    // 否则 div.popup-xxx 这层壳收不到，iframe 摘掉后会剩一块空白。
     const shelves = [];
     let node = frame.parentElement;
-    for (let i = 0; i < 5 && !isPlayerNode(node); i++) {
+    for (let i = 0; i < 6 && !isPlayerNode(node); i++) {
       const cls = typeof node.className === 'string' ? node.className : '';
       const hasMark = WRAP_RE.test(cls) || WRAP_RE.test(node.id || '') || (node.dataset && node.dataset.extUuid);
-      if (!hasMark) break;
-      shelves.push(node);
+      if (hasMark) shelves.push(node);
       node = node.parentElement;
     }
 
     frame.style.setProperty('display', 'none', 'important');
     frame.dataset.hyHidden = '1';
-    for (const s of shelves) s.style.setProperty('display', 'none', 'important');
-
-    stats.goods += 1;
-    if (killed.length < 40) {
-      killed.push({
-        where: 'extFrame',
-        src: String(frame.src || '').slice(0, 90),
-        shelves: shelves.map((n) => (n.id ? '#' + n.id : '.' + String(n.className).trim().split(/\s+/)[0])),
-      });
+    for (const s of shelves) {
+      s.style.setProperty('display', 'none', 'important');
+      s.dataset.hyShelf = '1';
     }
-    return true;
+
+    if (!st.counted) {
+      st.counted = true;
+      stats.goods += 1;
+      if (killed.length < 40) {
+        killed.push({
+          where: 'extFrame',
+          src: String(src).slice(0, 90),
+          shelves: shelves.map((n) => (n.id ? '#' + n.id : '.' + String(n.className).trim().split(/\s+/)[0])),
+        });
+      }
+      log('已移除扩展广告 iframe', stats.goods);
+      toast('已移除带货广告');
+    }
+
+    // 藏一次又被它翻回来，就别再拉锯了：直接摘掉节点，广告根本没机会渲染。
+    // 阈值给 2 是为了留一轮观察 —— 有些房间这个 iframe 只是预加载，不会被打开。
+    if (st.tries >= 2 && Date.now() - st.since > 200) {
+      hardBan.add(src);
+      try {
+        frame.remove();
+      } catch (e) {
+        /* 忽略 */
+      }
+      log('广告位反复抢回显示，已直接移除节点');
+    }
   }
 
   function restoreExtFrames() {
@@ -385,6 +454,12 @@
       f.style.removeProperty('display');
       delete f.dataset.hyHidden;
     }
+    for (const s of document.querySelectorAll('[data-hy-shelf], [data-hy-panel]')) {
+      s.style.removeProperty('display');
+      delete s.dataset.hyShelf;
+      delete s.dataset.hyPanel;
+    }
+    hardBan.clear();
   }
 
   function sweepExtFrames() {
@@ -402,11 +477,18 @@
     if (withShadow) shadowScanAt = now;
 
     for (const f of collectIframes(withShadow)) {
-      if (!EXT_SRC.test(f.src || '')) continue;
-      if (hideExtFrame(f)) {
-        log('已移除扩展广告 iframe', stats.goods);
-        toast('已移除带货广告');
+      const src = f.src || '';
+      if (ALLOW_SRC.test(src)) continue;
+
+      if (!EXT_SRC.test(src)) {
+        // 非 huya 域名的广告位（腾讯广告联盟这类）认不出来源，改用位置和尺寸判断：
+        // 播放器里、尺寸像广告位（150×90 以上）的 iframe 一律处理。
+        if (!inPlayer(f)) continue;
+        const b = f.getBoundingClientRect();
+        if (b.width < 150 || b.height < 90) continue;
       }
+
+      suppressFrame(f, src);
     }
   }
 
@@ -450,6 +532,7 @@
       if (!hasImg && !hasBg) continue;
 
       el.style.setProperty('display', 'none', 'important');
+      el.dataset.hyPanel = '1';
       stats.goods += 1;
       killed.push({
         id: el.id || null,
@@ -461,6 +544,107 @@
     }
   }
 
+  // ---------- 最后一道兜底：播放器右半区的广告浮层 ----------
+  // 「主播优选」这种面板最麻烦的地方是：它可能是一个普通 DOM 浮层（不是 iframe），
+  // 也不在 #player-ext-wrap 里，容器类名还是随机哈希，选择器全认不出来。
+  // 剩下的稳定特征只有三样：位置（播放器右半区、底栏上方）、尺寸、以及自带的广告文案。
+  const AD_TEXT = /主播优选|微粒贷|立即下载|立即领取|立即购买|限时秒杀|进入小程序|了解更多|广告/i;
+  const AD_IMG = /gdtimg|adsmind|gdt\.qq|e\.qq\.com\/ad|\/adx\/|\/adserver\/|ssp\./i;
+  const PANEL_KEEP = /danmu|barrage|gift|chat|watermark|ctrl|loading|avatar|follow|guard|noble|rank|replay|guess|interact|share|report|pixelate|video-ai/i;
+  const PANEL_KEEP_IDS = [
+    'hy-video',
+    'player-video',
+    'player-wrap',
+    'videoContainer',
+    'J_playerMain',
+    'liveRoomObj',
+    'danmuwrap',
+    'player-mouse-event-wrap',
+    'player-watermark',
+    'hy-watermark',
+    'player-gift-wrap',
+    'player-ctrl-wrap',
+    'video-pixelate-box',
+    'player-loading',
+  ];
+
+  let panelCheckAt = 0;
+
+  function killRightPanelAds() {
+    if (!opts.hideGoods) return;
+    const now = Date.now();
+    if (now - panelCheckAt < 1200) return;
+    panelCheckAt = now;
+
+    const player = document.querySelector('#J_playerMain');
+    if (!player) return;
+    const pb = player.getBoundingClientRect();
+    if (!pb.width) return;
+
+    const giftEl = document.querySelector('#player-gift-wrap');
+    const giftTop = giftEl ? giftEl.getBoundingClientRect().top : Infinity;
+
+    for (const el of player.querySelectorAll('div, section, aside')) {
+      const b = el.getBoundingClientRect();
+      if (b.width < 160 || b.width > 800) continue;
+      if (b.height < 110 || b.height > 600) continue;
+      if (b.x - pb.x < pb.width * 0.4) continue;
+      if (b.bottom > giftTop + 4) continue;
+
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+
+      if (PANEL_KEEP_IDS.includes(el.id)) continue;
+      const cls = typeof el.className === 'string' ? el.className : '';
+      if (PANEL_KEEP.test(el.id || '') || PANEL_KEEP.test(cls)) continue;
+      if (el.querySelector('#hy-video, #danmuwrap, #player-ctrl-wrap, #player-gift-wrap')) continue;
+      if (
+        el.closest(
+          '#danmuwrap, #player-ctrl-wrap, #player-gift-wrap, #player-loading, .pre-ab-new-wrap, #pre-ab-video, [id^="player-ext-wrap"]'
+        )
+      )
+        continue;
+
+      // 光靠尺寸会误伤空壳容器，必须真带广告内容：广告文案，或者广告素材域名
+      const text = (el.innerText || '').slice(0, 400);
+      let hit = AD_TEXT.test(text) ? 'text' : '';
+      if (!hit) {
+        for (const m of el.querySelectorAll('img, source, video')) {
+          if (AD_IMG.test(m.src || m.currentSrc || '')) {
+            hit = 'img';
+            break;
+          }
+        }
+      }
+      if (!hit) continue;
+
+      // 至少得有一块像样的画面，避免把纯文字提示条当广告
+      let bigMedia = false;
+      for (const m of el.querySelectorAll('img, video, canvas')) {
+        const mb = m.getBoundingClientRect();
+        if (mb.width >= 90 && mb.height >= 60) {
+          bigMedia = true;
+          break;
+        }
+      }
+      if (!bigMedia && !(cs.backgroundImage && cs.backgroundImage !== 'none')) continue;
+
+      el.style.setProperty('display', 'none', 'important');
+      el.dataset.hyPanel = '1';
+      stats.goods += 1;
+      killed.push({
+        where: 'rightPanel',
+        by: hit,
+        id: el.id || null,
+        cls: cls.slice(0, 60) || null,
+        box: [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)],
+        text: text.replace(/\s+/g, ' ').slice(0, 40),
+      });
+      log('已移除播放器浮层广告', stats.goods);
+      toast('已关闭播放器广告');
+    }
+  }
+
   // ---------- 循环 ----------
   function tick() {
     trySkip();
@@ -469,6 +653,7 @@
     sweepExtFrames();
     closeGoodsPopup();
     killCornerAds();
+    killRightPanelAds();
   }
 
   let lastHref = '';
@@ -506,6 +691,9 @@
           pending = 0;
           ensureStyle();
           trySkip();
+          // 虎牙用内联 !important 打开广告位时，DOM 会立刻触发一次变更。
+          // 在这里马上压回去，比等下一轮 tick（250ms）快得多，基本不会露出画面。
+          sweepExtFrames();
         }, 80);
       });
       mo.observe(document.documentElement, {
@@ -519,7 +707,7 @@
     if (document.documentElement) observe();
     else document.addEventListener('DOMContentLoaded', observe, { once: true });
 
-    log('已启用 v1.2.0');
+    log('已启用 v1.3.0');
   }
 
   boot();
