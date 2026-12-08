@@ -23,7 +23,7 @@
   let opts = { ...DEFAULTS };
   const stats = { skipped: 0, rescued: 0, goods: 0, rooms: 0 };
   const killed = [];
-  window.__HY_CLEAN__ = { version: '1.1.0', stats, opts, killed };
+  window.__HY_CLEAN__ = { version: '1.2.0', stats, opts, killed };
 
   const log = (...a) => console.log('%c[虎牙净化]', 'color:#FF9D00;font-weight:600', ...a);
 
@@ -38,6 +38,10 @@
       // 「主播优选」等带货浮层、游戏推广卡片全部走这个容器，整块干掉最彻底
       r.push('#player-ext-wrap{display:none!important}');
       r.push('[data-ext-uuid]{display:none!important}');
+      // 但虎牙会把它改挂到别处（body 下、播放器兄弟节点），此时上面的容器选择器全部失效。
+      // 唯一的稳定特征是这个 iframe 自己的来源域名，用属性选择器兜住。
+      r.push('iframe[src*="ext.huya.com"]{display:none!important}');
+      r.push('iframe[src*="ext-web-sub-frame"]{display:none!important}');
     }
     if (opts.hideGiftIcons) {
       r.push('.player-gift-left .diy-activity-icon{display:none!important}');
@@ -298,6 +302,7 @@
     if (!anchor) return;
 
     let box = anchor;
+    let shell = null;
     for (let i = 0; i < 6 && box && box !== wrap; i++) {
       const btn = box.querySelector(
         '[class*="close" i], [class*="Close"], .close-btn, [aria-label*="关闭"]'
@@ -308,7 +313,100 @@
         log('已关闭带货浮层', stats.goods);
         return;
       }
+      const cs = getComputedStyle(box);
+      if (cs.position === 'absolute' || cs.position === 'fixed') shell = box;
       box = box.parentElement;
+    }
+
+    // 没有关闭按钮就整块隐藏。只在这里做，因为文字匹配已经足够具体，
+    // 且限定在播放器内，不会误伤聊天区。
+    if (shell) {
+      shell.style.setProperty('display', 'none', 'important');
+      stats.goods += 1;
+      killed.push({ where: 'goodsText', cls: typeof shell.className === 'string' ? shell.className.slice(0, 60) : null });
+      log('已隐藏带货浮层（无关闭按钮）', stats.goods);
+    }
+  }
+
+  // ---------- 兜底：不管广告 iframe 挂在哪，按来源域名全局清掉 ----------
+  // 实测虎牙会把 ext.huya.com 的带货 iframe 从 #player-ext-wrap 挪到别处，
+  // 此时所有容器选择器都失效，唯一稳定的特征只剩 iframe 自己的 src。
+  const EXT_SRC = /ext\.huya\.com|ext-web-sub-frame/i;
+  const WRAP_RE = /popup|ext-|ext_|advert|adslot|banner|float|goods|accshop|recommend/i;
+  const PLAYER_IDS = ['player-wrap', 'videoContainer', 'liveRoomObj', 'J_playerMain', 'player-video'];
+
+  let shadowScanAt = 0;
+  let restored = false;
+
+  function collectIframes(withShadow) {
+    const out = [...document.querySelectorAll('iframe')];
+    if (!withShadow || !document.body) return out;
+    for (const el of document.body.querySelectorAll('*')) {
+      if (el.shadowRoot) out.push(...el.shadowRoot.querySelectorAll('iframe'));
+    }
+    return out;
+  }
+
+  function isPlayerNode(n) {
+    return !n || n === document.body || n === document.documentElement || PLAYER_IDS.includes(n.id);
+  }
+
+  function hideExtFrame(frame) {
+    if (frame.dataset.hyHidden === '1') return false;
+
+    // 一起收掉广告外壳，避免留下空白底板；只往上收到播放器容器为止
+    const shelves = [];
+    let node = frame.parentElement;
+    for (let i = 0; i < 5 && !isPlayerNode(node); i++) {
+      const cls = typeof node.className === 'string' ? node.className : '';
+      const hasMark = WRAP_RE.test(cls) || WRAP_RE.test(node.id || '') || (node.dataset && node.dataset.extUuid);
+      if (!hasMark) break;
+      shelves.push(node);
+      node = node.parentElement;
+    }
+
+    frame.style.setProperty('display', 'none', 'important');
+    frame.dataset.hyHidden = '1';
+    for (const s of shelves) s.style.setProperty('display', 'none', 'important');
+
+    stats.goods += 1;
+    if (killed.length < 40) {
+      killed.push({
+        where: 'extFrame',
+        src: String(frame.src || '').slice(0, 90),
+        shelves: shelves.map((n) => (n.id ? '#' + n.id : '.' + String(n.className).trim().split(/\s+/)[0])),
+      });
+    }
+    return true;
+  }
+
+  function restoreExtFrames() {
+    for (const f of document.querySelectorAll('iframe[data-hy-hidden]')) {
+      f.style.removeProperty('display');
+      delete f.dataset.hyHidden;
+    }
+  }
+
+  function sweepExtFrames() {
+    if (!opts.hideGoods) {
+      if (restored) return;
+      restored = true;
+      restoreExtFrames();
+      return;
+    }
+    restored = false;
+
+    // 全量遍历很贵，只有在需要时才扫影子根；普通 iframe 每轮都查
+    const now = Date.now();
+    const withShadow = now - shadowScanAt > 10000;
+    if (withShadow) shadowScanAt = now;
+
+    for (const f of collectIframes(withShadow)) {
+      if (!EXT_SRC.test(f.src || '')) continue;
+      if (hideExtFrame(f)) {
+        log('已移除扩展广告 iframe', stats.goods);
+        toast('已移除带货广告');
+      }
     }
   }
 
@@ -368,6 +466,7 @@
     trySkip();
     rescueIfStuck();
     killExtFrames();
+    sweepExtFrames();
     closeGoodsPopup();
     killCornerAds();
   }
@@ -420,7 +519,7 @@
     if (document.documentElement) observe();
     else document.addEventListener('DOMContentLoaded', observe, { once: true });
 
-    log('已启用 v1.1.0');
+    log('已启用 v1.2.0');
   }
 
   boot();
