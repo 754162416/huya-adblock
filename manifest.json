@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "虎牙直播净化",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "跳过虎牙直播间进房广告，隐藏带货浮层、侧栏与底栏推广。",
   "permissions": ["storage"],
   "action": {

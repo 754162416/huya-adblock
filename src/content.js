@@ -23,7 +23,7 @@
   let opts = { ...DEFAULTS };
   const stats = { skipped: 0, rescued: 0, goods: 0, resized: 0, rooms: 0 };
   const killed = [];
-  window.__HY_CLEAN__ = { version: '1.4.0', stats, opts, killed };
+  window.__HY_CLEAN__ = { version: '1.4.1', stats, opts, killed };
 
   const log = (...a) => console.log('%c[虎牙净化]', 'color:#FF9D00;font-weight:600', ...a);
 
@@ -379,6 +379,25 @@
     return !!(el.closest && el.closest('#videoContainer, #J_playerMain, #player-wrap'));
   }
 
+  function playerRect() {
+    const stage = stageNode();
+    return stage ? stage.getBoundingClientRect() : null;
+  }
+
+  // 屏幕几何判断：中心点落在播放器矩形里就算「盖在播放器上」。
+  // 为什么不能只用 closest()：虎牙会把广告挂到 body 下的浮层容器、或者
+  // #J_roomPlayerLayer 这种兄弟节点上，DOM 父子关系一断，closest 就失效，
+  // 但视觉上它明明还压在播放器上。这时只有坐标是可靠的。
+  function coversPlayer(el) {
+    const pb = playerRect();
+    if (!pb) return false;
+    const b = el.getBoundingClientRect();
+    if (b.width < 1 || b.height < 1) return false;
+    const cx = b.x + b.width / 2;
+    const cy = b.y + b.height / 2;
+    return cx > pb.x && cx < pb.x + pb.width && cy > pb.y && cy < pb.y + pb.height;
+  }
+
   function suppressFrame(frame, src) {
     // 已经被反复抢回过：这个 src 的广告位不再尝试隐藏，直接摘节点
     if (hardBan.has(src)) {
@@ -413,6 +432,18 @@
       const hasMark = WRAP_RE.test(cls) || WRAP_RE.test(node.id || '') || (node.dataset && node.dataset.extUuid);
       if (hasMark) shelves.push(node);
       node = node.parentElement;
+    }
+
+    // 类名全都没命中（虎牙最近喜欢用随机哈希类名，或者干脆不给），
+    // 就按几何收壳：直接父级尺寸像广告位时整块隐藏，
+    // 否则摘掉 iframe 之后原地会剩一块黑底板，画面看着还是被占了。
+    if (!shelves.length) {
+      let p = frame.parentElement;
+      for (let i = 0; i < 2 && p && !isPlayerNode(p); i++) {
+        const pb = p.getBoundingClientRect();
+        if (pb.width >= 120 && pb.height >= 80 && pb.width <= 820 && pb.height <= 700) shelves.push(p);
+        p = p.parentElement;
+      }
     }
 
     frame.style.setProperty('display', 'none', 'important');
@@ -482,11 +513,17 @@
       if (ALLOW_SRC.test(src)) continue;
 
       if (!EXT_SRC.test(src)) {
-        // 非 huya 域名的广告位（腾讯广告联盟这类）认不出来源，改用位置和尺寸判断：
-        // 播放器里、尺寸像广告位（150×90 以上）的 iframe 一律处理。
-        if (!inPlayer(f)) continue;
+        // 非 huya 域名的广告位（腾讯广告联盟、带货落地页这类）认不出来源，
+        // 改用屏幕几何判断：中心点落在播放器矩形里、尺寸像广告位就处理。
+        // 不能只靠 closest() —— 虎牙会把它挂到 body 下的浮层容器里，
+        // DOM 父子关系断了，但视觉上它仍然盖在播放器上。
         const b = f.getBoundingClientRect();
-        if (b.width < 150 || b.height < 90) continue;
+        if (b.width < 120 || b.height < 80) continue;
+        // 别把播放器本体当成广告：有的房间正片是 iframe 实现的，
+        // 尺寸接近整个播放区的一律放过。
+        const pb = playerRect();
+        if (pb && b.width > pb.width * 0.85 && b.height > pb.height * 0.85) continue;
+        if (!inPlayer(f) && !coversPlayer(f)) continue;
       }
 
       suppressFrame(f, src);
@@ -646,6 +683,116 @@
     }
   }
 
+  // ---------- 兜底：按屏幕坐标抓贴在播放器上的广告 ----------
+  // 走到这一步说明前面的选择器、来源域名、DOM 父子关系全都失效了。
+  // 真实场景里「主播优选 / 微粒贷」这张卡片就属于这类：它既不挂 #player-ext-wrap，
+  // 也可能挂在 body 下的浮层容器里用 fixed 定位，靠 closest() 一路都找不到。
+  // 唯一还成立的事实是——它盖在播放器上。所以直接按坐标采样：
+  // elementsFromPoint 拿到该点最顶层的元素链，命中文案或广告 iframe 就清掉。
+  let probeAt = 0;
+
+  function probePointerAds() {
+    if (!opts.hideGoods) return;
+    const now = Date.now();
+    if (now - probeAt < 1200) return;
+    probeAt = now;
+
+    const pb = playerRect();
+    if (!pb || pb.width < 300 || pb.height < 150) return;
+
+    // 采样点铺在播放器右半区：广告都是贴右边挂的，左边留给画面不碰
+    const xs = [0.55, 0.7, 0.85, 0.95];
+    const ys = [0.2, 0.4, 0.6, 0.8];
+    const seen = new Set();
+    let hit = 0;
+
+    for (const fx of xs) {
+      for (const fy of ys) {
+        const px = pb.x + pb.width * fx;
+        const py = pb.y + pb.height * fy;
+        let stack;
+        try {
+          stack = document.elementsFromPoint(px, py);
+        } catch (e) {
+          continue;
+        }
+        for (const el of stack) {
+          if (!el || seen.has(el) || el === document.body || el === document.documentElement) continue;
+          seen.add(el);
+
+          // 情况一：广告位是跨域 iframe，读不到里面文字，只能看尺寸和位置
+          if (el.tagName === 'IFRAME') {
+            const src = el.src || '';
+            if (ALLOW_SRC.test(src)) continue;
+            const b = el.getBoundingClientRect();
+            if (b.width < 120 || b.height < 80) continue;
+            // 尺寸接近整个播放区的不动：那可能是正片播放器本身
+            if (b.width > pb.width * 0.7 && b.height > pb.height * 0.7) continue;
+            suppressFrame(el, src);
+            hit += 1;
+            break;
+          }
+
+          // 情况二：同源 DOM 卡片，直接按文案认
+          // shadow root 里的广告，elementsFromPoint 只会返回宿主，
+          // 文字在影子树里，host.textContent 是空的，得单独读一次。
+          let text = (el.textContent || '').slice(0, 300);
+          if (!text && el.shadowRoot) text = (el.shadowRoot.textContent || '').slice(0, 300);
+          if (!AD_TEXT.test(text)) continue;
+          const b = el.getBoundingClientRect();
+          if (b.width < 120 || b.width > 780) continue;
+          if (b.height < 80 || b.height > 640) continue;
+
+          // 命中的可能只是卡片里的标题，往上找到卡片容器那一层再整块摘
+          let target = el;
+          let node = el;
+          for (let i = 0; i < 4; i++) {
+            const p = node.parentElement;
+            if (!p || p === document.body || p === document.documentElement) break;
+            const pbx = p.getBoundingClientRect();
+            if (pbx.width > 820 || pbx.height > 700) break;
+            if (pbx.width < 120 || pbx.height < 80) break;
+            target = p;
+            node = p;
+          }
+
+          // 已经是播放器本体或它的直接容器，说明判断错了，别动
+          if (target.id && PLAYER_IDS.includes(target.id)) continue;
+          // 尺寸接近整个播放器的也不动，那多半是弹幕层或播放器外壳
+          const tb = target.getBoundingClientRect();
+          if (tb.width > pb.width * 0.9 && tb.height > pb.height * 0.9) continue;
+
+          // 用户要的是「真去掉」，不是「藏起来」：节点留在 DOM 里，
+          // 虎牙下一轮用内联样式翻回可见就是又一块黑，等于没修。
+          target.style.setProperty('display', 'none', 'important');
+          target.dataset.hyPanel = '1';
+          try {
+            target.remove();
+          } catch (e) {
+            /* 已不在 */
+          }
+          stats.goods += 1;
+          if (killed.length < 40) {
+            killed.push({
+              where: 'pointer',
+              by: 'text',
+              id: target.id || null,
+              cls: String(target.className || '').slice(0, 50),
+              box: [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)],
+              text: text.replace(/\s+/g, ' ').slice(0, 40),
+            });
+          }
+          log('已清掉贴边广告卡片', stats.goods);
+          toast('已移除带货广告');
+          hit += 1;
+          break;
+        }
+        if (hit) break;
+      }
+      if (hit) break;
+    }
+  }
+
   // ---------- 兜底：广告清掉后把播放区拉回全宽 ----------
   // 「主播优选」同屏广告打开时，虎牙会把直播画面让出右侧约 45% 给商品栏：
   // 商品栏的宽度是写死在布局里的（video 或它某一层父节点的 width / flex-basis），
@@ -672,8 +819,10 @@
     // 先把「藏过但还挂在 DOM 上」的广告壳真正摘掉。
     // display:none 只是不显示，节点和它占的 flex 位置还在；虎牙一旦用内联样式
     // 翻回可见，画面立刻又被挤窄。用户看到的「只是隐藏了、画面还小」就是这个。
+    // 标记是我们自己打的，不存在误伤别人的可能，所以不再做几何复核 ——
+    // 而且节点被隐藏后 rect 已经是 0，coversPlayer 也判断不出来了。
     for (const s of document.querySelectorAll('[data-hy-shelf], [data-hy-panel]')) {
-      if (!s.isConnected || !inPlayer(s)) continue;
+      if (!s.isConnected) continue;
       try {
         s.remove();
       } catch (e) {
@@ -821,6 +970,7 @@
     closeGoodsPopup();
     killCornerAds();
     killRightPanelAds();
+    probePointerAds();
     restorePlayerSize();
   }
 
@@ -878,7 +1028,7 @@
     if (document.documentElement) observe();
     else document.addEventListener('DOMContentLoaded', observe, { once: true });
 
-    log('已启用 v1.4.0');
+    log('已启用 v1.4.1');
   }
 
   boot();
