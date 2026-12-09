@@ -6,6 +6,8 @@ const DEFAULTS = {
   hideGuides: true,
 };
 
+const EMPTY = { skipped: 0, rescued: 0, goods: 0, resized: 0 };
+
 const boxes = [...document.querySelectorAll('input[data-key]')];
 
 chrome.storage.sync.get(DEFAULTS, (v) => {
@@ -21,10 +23,11 @@ for (const box of boxes) {
 }
 
 function renderStats() {
-  chrome.storage.local.get({ stats: { skipped: 0, rescued: 0, goods: 0 } }, (r) => {
-    const st = r.stats || {};
+  chrome.storage.local.get({ stats: EMPTY }, (r) => {
+    const st = r.stats || EMPTY;
     document.getElementById('skipped').textContent = st.skipped || 0;
     document.getElementById('goods').textContent = st.goods || 0;
+    document.getElementById('resized').textContent = st.resized || 0;
     document.getElementById('rescued').textContent = st.rescued || 0;
   });
 }
@@ -32,5 +35,5 @@ function renderStats() {
 renderStats();
 
 document.getElementById('reset').addEventListener('click', () => {
-  chrome.storage.local.set({ stats: { skipped: 0, rescued: 0, goods: 0 } }, renderStats);
+  chrome.storage.local.set({ stats: EMPTY }, renderStats);
 });

@@ -44,7 +44,8 @@
   .ver { font-size: 11px; color: var(--sub); }
 
   .stats {
-    display: flex;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 8px;
     padding: 0 16px 14px;
   }
@@ -134,13 +135,14 @@
     <img src="../icons/icon48.png" alt="">
     <div>
       <div class="title">虎牙直播净化</div>
-      <div class="ver">v1.3.0</div>
+      <div class="ver">v1.4.0</div>
     </div>
   </header>
 
   <div class="stats">
     <div class="stat"><b id="skipped">0</b><span>进房广告</span></div>
-    <div class="stat"><b id="goods">0</b><span>带货浮层</span></div>
+    <div class="stat"><b id="goods">0</b><span>广告与浮层</span></div>
+    <div class="stat"><b id="resized">0</b><span>画面还原</span></div>
     <div class="stat"><b id="rescued">0</b><span>强制救援</span></div>
   </div>
 

@@ -21,9 +21,9 @@
   };
 
   let opts = { ...DEFAULTS };
-  const stats = { skipped: 0, rescued: 0, goods: 0, rooms: 0 };
+  const stats = { skipped: 0, rescued: 0, goods: 0, resized: 0, rooms: 0 };
   const killed = [];
-  window.__HY_CLEAN__ = { version: '1.3.0', stats, opts, killed };
+  window.__HY_CLEAN__ = { version: '1.4.0', stats, opts, killed };
 
   const log = (...a) => console.log('%c[虎牙净化]', 'color:#FF9D00;font-weight:600', ...a);
 
@@ -127,7 +127,7 @@
 
   function bump(key) {
     safeGet((storage) => {
-      storage.local.get({ stats: { skipped: 0, rescued: 0, goods: 0 } }, (r) => {
+      storage.local.get({ stats: { skipped: 0, rescued: 0, goods: 0, resized: 0 } }, (r) => {
         if (chrome.runtime && chrome.runtime.lastError) return;
         const st = r.stats || { skipped: 0, rescued: 0, goods: 0 };
         st[key] = (st[key] || 0) + 1;
@@ -467,6 +467,7 @@
       if (restored) return;
       restored = true;
       restoreExtFrames();
+      restoreFilledNodes();
       return;
     }
     restored = false;
@@ -645,6 +646,172 @@
     }
   }
 
+  // ---------- 兜底：广告清掉后把播放区拉回全宽 ----------
+  // 「主播优选」同屏广告打开时，虎牙会把直播画面让出右侧约 45% 给商品栏：
+  // 商品栏的宽度是写死在布局里的（video 或它某一层父节点的 width / flex-basis），
+  // 所以把 iframe 和外壳藏掉之后，广告是不显示了，但画面还缩在左边、右边留一块黑。
+  // 这里按几何关系自愈：只要播放区没铺满，就把中间那几层重新拉满，并摘掉空掉的广告壳。
+  let sizeCheckAt = 0;
+  let resizeAt = 0;
+  let resizeCounted = false;
+
+  function stageNode() {
+    return document.querySelector('#J_playerMain') || document.querySelector('#videoContainer');
+  }
+
+  function restorePlayerSize() {
+    if (!opts.hideGoods) return;
+    const now = Date.now();
+    if (now - sizeCheckAt < 800) return;
+    sizeCheckAt = now;
+
+    const stage = stageNode();
+    const frame = document.querySelector('#player-video');
+    if (!stage || !frame) return;
+
+    // 先把「藏过但还挂在 DOM 上」的广告壳真正摘掉。
+    // display:none 只是不显示，节点和它占的 flex 位置还在；虎牙一旦用内联样式
+    // 翻回可见，画面立刻又被挤窄。用户看到的「只是隐藏了、画面还小」就是这个。
+    for (const s of document.querySelectorAll('[data-hy-shelf], [data-hy-panel]')) {
+      if (!s.isConnected || !inPlayer(s)) continue;
+      try {
+        s.remove();
+      } catch (e) {
+        /* 已不在 */
+      }
+    }
+
+    const sb = stage.getBoundingClientRect();
+    const fb = frame.getBoundingClientRect();
+    // 播放器还没布局、或者被切成了小窗/浮窗预览，都不是我们要管的情况
+    if (sb.width < 400 || sb.height < 200 || fb.width < 100) return;
+
+    const fill = fb.width / sb.width;
+    // 分栏时虎牙是等比缩的：宽 55%、高也跟着降到 55%。
+    // 只把宽度拉回来、高度留在原地的结果就是画面被压成一条（两边大片黑边），
+    // 看起来依然是"变小了"。所以高度也要一起判。
+    const ar = fb.height > 0 ? fb.width / fb.height : 0;
+    const arOk = ar >= 1.55 && ar <= 2.0; // 播放区恒为 16:9
+    if (fill > 0.9 && arOk) return; // 宽度和比例都对，正常
+
+    // 从播放区往上，把「比舞台窄」的每一层都拉回全宽。
+    // 分栏边界不一定在哪一层：可能是 #player-video 自己设了 width:55%，
+    // 也可能是它外面套了个 flex 子项，只能逐层比较几何宽度找出来。
+    const chain = [];
+    let node = frame;
+    let guard = 0;
+    while (node && node !== stage && guard++ < 9) {
+      chain.push(node);
+      node = node.parentElement;
+    }
+
+    let touched = 0;
+    for (const el of chain) {
+      const b = el.getBoundingClientRect();
+      if (b.width >= sb.width - 4) continue;
+
+      // 同层里已经空掉的广告壳（我们藏过、但节点还占着 flex 位置）直接摘走，
+      // 留着 display:none 虽然不占位，但它一旦被虎牙翻回可见就又是一块黑。
+      const parent = el.parentElement;
+      if (parent) {
+        for (const sib of [...parent.children]) {
+          if (sib === el) continue;
+          const isAds =
+            sib.dataset.hyShelf === '1' ||
+            sib.dataset.hyPanel === '1' ||
+            sib.dataset.hyHidden === '1' ||
+            (sib.id && /^player-ext-wrap/.test(sib.id)) ||
+            !!sib.querySelector('iframe[src*="ext.huya.com"], iframe[src*="ext-web-sub-frame"]');
+          if (!isAds) continue;
+          try {
+            sib.remove();
+          } catch (e) {
+            /* 已不在 DOM */
+          }
+        }
+      }
+
+      el.style.setProperty('width', '100%', 'important');
+      el.style.setProperty('max-width', 'none', 'important');
+      el.style.setProperty('min-width', '0', 'important');
+      // 如果这层是 flex 子项，宽度够了也可能被 flex-basis 卡住
+      const cs = getComputedStyle(el);
+      if (cs.flexGrow !== 'none' || cs.flexBasis !== 'auto') {
+        el.style.setProperty('flex', '1 1 auto', 'important');
+      }
+      el.dataset.hyFill = '1';
+      touched += 1;
+    }
+
+    const live = document.querySelector('#hy-video');
+    for (const v of [frame, live]) {
+      if (!v) continue;
+      v.style.setProperty('width', '100%', 'important');
+    }
+
+    // 高度单独修：#player-wrap / #player-video 就是视频区本体（不含底栏），
+    // 分栏时它们的高度被按 55% 缩过，宽度拉回来后必须按 16:9 把高度补足，
+    // 否则 object-fit:contain 会把画面缩在中间、上下都是黑边。
+    let heightFixed = 0;
+    // 注意这里必须重新量一次：上面刚把宽度拉满，比例往往就是在这时候崩的
+    // （宽回到 100% 但高度还停在分栏时的小尺寸）。用旧的测量值会漏掉这种情况。
+    const fb2 = frame.getBoundingClientRect();
+    const ar2 = fb2.height > 0 ? fb2.width / fb2.height : 0;
+    if (ar2 < 1.55 || ar2 > 2.0) {
+      for (const sel of ['#player-wrap', '#player-video']) {
+        const el = document.querySelector(sel);
+        if (!el) continue;
+        const b = el.getBoundingClientRect();
+        if (b.width < 100 || b.height < 1) continue;
+        const elAr = b.width / b.height;
+        if (elAr >= 1.55 && elAr <= 2.0) continue; // 这层比例已经对了
+        el.style.setProperty('height', Math.round((b.width * 9) / 16) + 'px', 'important');
+        el.dataset.hyFill = '1';
+        heightFixed += 1;
+      }
+      const live2 = document.querySelector('#hy-video');
+      if (live2) live2.style.setProperty('height', '100%', 'important');
+    }
+
+    if (!touched && !heightFixed) return;
+
+    // 虎牙内部的播放器尺寸是自己算的，光改 CSS 它不重算，得喂一次 resize
+    if (now - resizeAt > 1500) {
+      resizeAt = now;
+      try {
+        window.dispatchEvent(new Event('resize'));
+        window.dispatchEvent(new Event('orientationchange'));
+      } catch (e) {
+        /* 忽略 */
+      }
+    }
+
+    stats.resized = (stats.resized || 0) + 1;
+    if (!resizeCounted) {
+      resizeCounted = true;
+      bump('resized');
+    }
+    if (killed.length < 40) {
+      killed.push({
+        where: 'restoreSize',
+        fill: +fill.toFixed(2),
+        stage: Math.round(sb.width),
+        layers: chain.filter((n) => n.dataset && n.dataset.hyFill === '1').map((n) => n.id || String(n.className).slice(0, 24)),
+      });
+    }
+    log(`播放区被广告挤窄（${Math.round(fill * 100)}%），已拉回全宽`, stats.resized);
+  }
+
+  // 开关关闭或换房间时把我们改过的宽度还原，避免影响虎牙自己的布局逻辑
+  function restoreFilledNodes() {
+    for (const el of document.querySelectorAll('[data-hy-fill]')) {
+      for (const p of ['width', 'max-width', 'min-width', 'flex', 'height']) {
+        el.style.removeProperty(p);
+      }
+      delete el.dataset.hyFill;
+    }
+  }
+
   // ---------- 循环 ----------
   function tick() {
     trySkip();
@@ -654,6 +821,7 @@
     closeGoodsPopup();
     killCornerAds();
     killRightPanelAds();
+    restorePlayerSize();
   }
 
   let lastHref = '';
@@ -663,6 +831,9 @@
     stats.rooms += 1;
     adWrapSince = 0;
     orphanSince = 0;
+    sizeCheckAt = 0;
+    resizeCounted = false;
+    restoreFilledNodes();
     lastCss = null;
     ensureStyle();
     tick();
@@ -707,7 +878,7 @@
     if (document.documentElement) observe();
     else document.addEventListener('DOMContentLoaded', observe, { once: true });
 
-    log('已启用 v1.3.0');
+    log('已启用 v1.4.0');
   }
 
   boot();
