@@ -4,6 +4,7 @@ const DEFAULTS = {
   hideSidebar: true,
   hideGiftIcons: true,
   hideGuides: true,
+  strictClean: true,
 };
 
 const EMPTY = { skipped: 0, rescued: 0, goods: 0, resized: 0 };

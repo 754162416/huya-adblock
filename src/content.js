@@ -9,6 +9,7 @@
     hideGiftIcons: true,
     hideGuides: true,
     hideGoods: true,
+    strictClean: true,
   };
 
   const CFG = {
@@ -23,7 +24,7 @@
   let opts = { ...DEFAULTS };
   const stats = { skipped: 0, rescued: 0, goods: 0, resized: 0, rooms: 0 };
   const killed = [];
-  window.__HY_CLEAN__ = { version: '1.4.1', stats, opts, killed };
+  window.__HY_CLEAN__ = { version: '1.4.2', stats, opts, killed };
 
   const log = (...a) => console.log('%c[虎牙净化]', 'color:#FF9D00;font-weight:600', ...a);
 
@@ -573,6 +574,7 @@
       el.dataset.hyPanel = '1';
       stats.goods += 1;
       killed.push({
+        where: 'corner',
         id: el.id || null,
         cls: typeof el.className === 'string' ? el.className : null,
         box: [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)],
@@ -738,7 +740,34 @@
           // 文字在影子树里，host.textContent 是空的，得单独读一次。
           let text = (el.textContent || '').slice(0, 300);
           if (!text && el.shadowRoot) text = (el.shadowRoot.textContent || '').slice(0, 300);
-          if (!AD_TEXT.test(text)) continue;
+
+          if (!AD_TEXT.test(text)) {
+            // 认不出文案的广告（纯图片素材、广点通信息流、canvas 渲染的）走严格模式：
+            // 播放器右半区里一块「有画面内容」的浮层就足以判定。
+            // 微信/小程序/支付 SDK 已经在 iframe 分支排除，正常控件高度都在 80 以下。
+            if (!opts.strictClean) continue;
+            const sbb = el.getBoundingClientRect();
+            if (sbb.width < 120 || sbb.width > 420) continue;
+            if (sbb.height < 80 || sbb.height > 420) continue;
+            if (sbb.x - pb.x < pb.width * 0.45) continue; // 只看右半区
+            const cxx = sbb.x + sbb.width / 2;
+            const cyy = sbb.y + sbb.height / 2;
+            if (cxx < pb.x || cxx > pb.x + pb.width) continue;
+            if (cyy < pb.y || cyy > pb.y + pb.height) continue;
+            // 必须真的像一块广告：有图片 / canvas / video / 背景图
+            const cs2 = getComputedStyle(el);
+            const hasMedia =
+              el.tagName === 'IMG' ||
+              el.tagName === 'CANVAS' ||
+              el.tagName === 'VIDEO' ||
+              !!el.querySelector('img, canvas, video, picture') ||
+              (cs2.backgroundImage && cs2.backgroundImage !== 'none');
+            if (!hasMedia) continue;
+            // 弹幕层、播放器外壳这类大块不动
+            if (el.querySelector('#hy-video') || el.id === 'player-wrap' || el.id === 'player-video') continue;
+            if (sbb.width > pb.width * 0.7 && sbb.height > pb.height * 0.7) continue;
+            text = '[strict]';
+          }
           const b = el.getBoundingClientRect();
           if (b.width < 120 || b.width > 780) continue;
           if (b.height < 80 || b.height > 640) continue;
@@ -775,7 +804,7 @@
           if (killed.length < 40) {
             killed.push({
               where: 'pointer',
-              by: 'text',
+              by: text === '[strict]' ? 'strict' : 'text',
               id: target.id || null,
               cls: String(target.className || '').slice(0, 50),
               box: [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)],
@@ -1028,7 +1057,7 @@
     if (document.documentElement) observe();
     else document.addEventListener('DOMContentLoaded', observe, { once: true });
 
-    log('已启用 v1.4.1');
+    log('已启用 v1.4.2');
   }
 
   boot();
