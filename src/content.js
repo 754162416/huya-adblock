@@ -24,9 +24,9 @@
   let opts = { ...DEFAULTS };
   const stats = { skipped: 0, rescued: 0, goods: 0, resized: 0, rooms: 0 };
   const killed = [];
-  window.__HY_CLEAN__ = { version: '1.4.2', stats, opts, killed };
+  window.__HY_CLEAN__ = { version: '1.4.3', stats, opts, killed };
 
-  const log = (...a) => console.log('%c[虎牙净化]', 'color:#FF9D00;font-weight:600', ...a);
+  const log = (...a) => console.log('%c[虎牙去广告]', 'color:#FF9D00;font-weight:600', ...a);
 
   // ---------- 样式 ----------
   function buildCss() {
@@ -1057,7 +1057,7 @@
     if (document.documentElement) observe();
     else document.addEventListener('DOMContentLoaded', observe, { once: true });
 
-    log('已启用 v1.4.2');
+    log('已启用 v1.4.3');
   }
 
   boot();
